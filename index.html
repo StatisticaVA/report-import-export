@@ -431,17 +431,38 @@ function tabPaesi(D, anno, trim, tipo, paesi) {
 }
 
 /* ------------------------------------------------------------------ report completo */
+const URL_DATI_ONLINE = "https://statisticava.github.io/report-import-export/dati/coeweb_dati.json";
+
+async function caricaArchivio(ctx) {
+  const isFile = typeof location !== "undefined" && location.protocol === "file:";
+  const urls = isFile ? [URL_DATI_ONLINE] : ["dati/coeweb_dati.json", URL_DATI_ONLINE];
+  let ultimoErrore = null;
+  for (const url of urls) {
+    try {
+      const r = await fetch(url, { cache: "no-store", signal: ctx.segnale });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } catch (e) {
+      if (ctx.segnale && ctx.segnale.aborted) throw new Annullato("Operazione annullata.");
+      ultimoErrore = e;
+    }
+  }
+  throw new ErroreIstat(`Impossibile caricare i dati automatici (${ultimoErrore ? ultimoErrore.message : "errore sconosciuto"}).`);
+}
+
 async function generaReport(anno, trim, ctx) {
   anno = Number(anno); trim = Number(trim);
   ctx = Object.assign({ avanzamento() {}, log() {} }, ctx || {});
   if (![1, 2, 3, 4].includes(trim)) throw new ErroreIstat("Il trimestre deve essere 1, 2, 3 o 4.");
-  const leggi = ctx.scarica || scarica;   // (ctx.scarica solo per i test)
   const D = new Dati();
-  const settori = SETTORI.map(s => s[0]);
-  const lombardia = PROVINCE_REGIONE.map(p => p[0]);
 
-  ctx.avanzamento("scarico totali di Italia, regione e province…");
-  D.aggiungi((await leggi(URL_CONG, filtri(["A", "Q"], [ITALIA, REGIONE, ...lombardia], ["EV", "IV"], ["ALL"], ["WORLD"], anno - 6, anno), ctx)).valori);
+  ctx.avanzamento("carico i dati ISTAT aggiornati…");
+  const archivio = await caricaArchivio(ctx);
+  D.aggiungi(archivio.valori || []);
+  if (archivio.aggiornato) {
+    ctx.log(`Dati automatici aggiornati al ${archivio.aggiornato.slice(0, 10)} (ultimo trimestre: ${archivio.ultimo_trimestre || "?"})`, "info");
+  }
+
   if (D.trimestre(PROVINCIA, "EV", anno, trim) === null) {
     const ultimi = [...D.v.keys()].map(k => k.split("|")).filter(k => k[0] === PROVINCIA && k[4].includes("-Q")).map(k => k[4]).sort();
     throw new ErroreIstat(`ISTAT non ha ancora pubblicato i dati del ${trim}° trimestre ${anno}` +
@@ -458,7 +479,6 @@ async function generaReport(anno, trim, ctx) {
       ctx.log(`${nome}: ${e.message}`, "err");
     }
   };
-  const nonAnnullato = e => { if (e instanceof Annullato) throw e; };
 
   fai("Sintesi", () => tabSintesi(D, anno, trim));
   fai("Territori", () => tabTerritori(D, anno, trim));
@@ -470,31 +490,18 @@ async function generaReport(anno, trim, ctx) {
   } else if (D.annuale(PROVINCIA, "EV", anno) === null || D.annuale(PROVINCIA, "IV", anno) === null) {
     ctx.log(`Tempo annuale: dato annuale ${anno} non ancora pubblicato da ISTAT`, "info");
   } else {
-    try {
-      ctx.avanzamento("scarico serie storica annuale…");
-      D.aggiungi((await leggi(URL_STORICO, filtri(["A"], [PROVINCIA], ["EV", "IV"], ["ALL"], ["WORLD"], anno - 14, anno), ctx)).valori, false);
-      fai("Tempo annuale", () => tabAnnuale(D, anno, trim));
-    } catch (e) { nonAnnullato(e); ctx.log(`Tempo annuale: serie storica non disponibile: ${e.message}`, "err"); }
+    fai("Tempo annuale", () => tabAnnuale(D, anno, trim));
   }
 
-  try {
-    ctx.avanzamento("scarico settori manifatturieri…");
-    D.aggiungi((await leggi(URL_CONG, filtri(["A", "Q"], [PROVINCIA], ["EV", "IV"], ["ALL", "C", ...settori], ["WORLD"], anno - 1, anno), ctx)).valori);
-    fai("Settori export", () => tabSettori(D, anno, trim, "EV"));
-    fai("Settori import", () => tabSettori(D, anno, trim, "IV"));
-  } catch (e) { nonAnnullato(e); ctx.log(`Settori: ${e.message}`, "err"); }
+  fai("Settori export", () => tabSettori(D, anno, trim, "EV"));
+  fai("Settori import", () => tabSettori(D, anno, trim, "IV"));
 
-  try {
-    ctx.avanzamento("scarico paesi e continenti…");
-    const r = await leggi(URL_CONG, filtri(["A", "Q"], [PROVINCIA], ["EV", "IV"], ["ALL"], null, anno - 1, anno), ctx);
-    D.aggiungi(r.valori);
-    fai("Paesi export", () => tabPaesi(D, anno, trim, "EV", r.paesi));
-    fai("Paesi import", () => tabPaesi(D, anno, trim, "IV", r.paesi));
-  } catch (e) { nonAnnullato(e); ctx.log(`Paesi: ${e.message}`, "err"); }
+  const paesi = archivio.paesi || [];
+  fai("Paesi export", () => tabPaesi(D, anno, trim, "EV", paesi));
+  fai("Paesi import", () => tabPaesi(D, anno, trim, "IV", paesi));
 
   return { cartella, file };
 }
-
 /* ------------------------------------------------------------------ Excel (.xlsx) */
 const enc = new TextEncoder();
 const xmlEsc = s => String(s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
