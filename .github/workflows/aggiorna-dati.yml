@@ -1,0 +1,42 @@
+name: Aggiorna dati ISTAT Coeweb
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # ogni lunedì alle 6 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aggiorna-dati
+  cancel-in-progress: false
+
+jobs:
+  aggiorna:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Scarica il repository
+        uses: actions/checkout@v4
+
+      - name: Imposta Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Scarica i dati da ISTAT Coeweb
+        run: python3 aggiorna_dati.py
+
+      - name: Salva i dati nel repository
+        run: |
+          git config user.name "Ufficio Statistica Varese"
+          git config user.email "335452230+StatisticaVA@users.noreply.github.com"
+          git add dati/
+          if git diff --cached --quiet; then
+            echo "Nessuna modifica ai dati."
+          else
+            git commit -m "Aggiornamento dati ISTAT Coeweb ($(date -u +%Y-%m-%d))"
+            git pull --rebase
+            git push
+          fi
